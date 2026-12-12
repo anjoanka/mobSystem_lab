@@ -10,3 +10,9 @@
 #-keepclassmembers class fqcn.of.javascript.interface.for.webview {
 #   public *;
 #}
+# DTO для Gson (Retrofit) — поля читаються через рефлексію
+-keep class com.example.impactlogger.data.remote.dto.** { *; }
+
+# LiteRT / TensorFlow Lite
+-keep class org.tensorflow.lite.** { *; }
+-dontwarn org.tensorflow.lite.**
