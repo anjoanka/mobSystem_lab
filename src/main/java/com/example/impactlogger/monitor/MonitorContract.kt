@@ -30,7 +30,13 @@ data class MonitorState(
     val cloudLedOn: Boolean = false,
     val lastCommandTime: Long? = null,
     val hasFlash: Boolean = false,
-    val hasVibrator: Boolean = false
+    val hasVibrator: Boolean = false,
+    val isAiAvailable: Boolean = true,
+    val aiLabel: String = "—",
+    val aiConfidence: Float = 0f,
+    val aiProbabilities: List<Float> = emptyList(),
+    val aiInferenceUs: Long = 0,
+    val recordIntervalMs: Long = 500
 )
 
 sealed interface MonitorAction {

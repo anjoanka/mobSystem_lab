@@ -14,9 +14,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -74,8 +74,9 @@ fun MonitorContent(state: MonitorState, onAction: (MonitorAction) -> Unit) {
         Column(
             modifier = Modifier
                 .padding(padding)
-                .padding(16.dp)
-                .fillMaxSize(),
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text("Impact Logger", style = MaterialTheme.typography.headlineMedium)
@@ -92,6 +93,8 @@ fun MonitorContent(state: MonitorState, onAction: (MonitorAction) -> Unit) {
                 pending = state.pendingCount,
                 lastSync = state.lastSyncTime?.let { timeFmt.format(Date(it)) } ?: "—"
             )
+
+            AiInsightsCard(state)
 
             Text("X: %.2f м/с²".format(state.x))
             Text("Y: %.2f м/с²".format(state.y))
@@ -127,10 +130,8 @@ fun MonitorContent(state: MonitorState, onAction: (MonitorAction) -> Unit) {
             OutlinedButton(onClick = { onAction(MonitorAction.ClearLog) }) {
                 Text("Очистити журнал")
             }
-            LazyColumn(Modifier.weight(1f)) {
-                items(state.impacts) { record ->
-                    Text("${timeFmt.format(Date(record.timestamp))} — %.2f g".format(record.gForce))
-                }
+            state.impacts.take(5).forEach { record ->
+                Text("${timeFmt.format(Date(record.timestamp))} — %.2f g".format(record.gForce))
             }
         }
     }
@@ -163,7 +164,7 @@ fun CloudIndicator(status: CloudStatus, sent: Int, pending: Int, lastSync: Strin
 
 @Composable
 fun TiltIndicator(x: Float, y: Float, modifier: Modifier = Modifier) {
-    Canvas(modifier.size(130.dp)) {
+    Canvas(modifier.size(110.dp)) {
         val r = size.minDimension / 2
 
         drawCircle(Color.Gray, radius = r, style = Stroke(4f))
@@ -194,6 +195,9 @@ private fun MonitorContentPreview() {
                 cloudStatus = CloudStatus.Synced,
                 sentCount = 12,
                 lastSyncTime = System.currentTimeMillis(),
+                aiLabel = "Удар",
+                aiConfidence = 0.97f,
+                aiProbabilities = listOf(0.01f, 0.02f, 0.97f),
                 impacts = listOf(
                     ImpactRecord(System.currentTimeMillis(), 2.3f),
                     ImpactRecord(System.currentTimeMillis() - 60_000, 2.8f)

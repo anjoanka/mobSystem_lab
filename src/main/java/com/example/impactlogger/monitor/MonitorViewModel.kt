@@ -2,13 +2,19 @@ package com.example.impactlogger.monitor
 
 import android.app.Application
 import android.hardware.SensorManager
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.impactlogger.helpers.ActivityClassifier
 import com.example.impactlogger.helpers.NetworkChecker
+import com.example.impactlogger.helpers.Prediction
 import com.example.impactlogger.helpers.SensorReader
 import com.example.impactlogger.helpers.SmartActuator
 import com.example.impactlogger.repository.CloudRepository
+import com.example.impactlogger.repository.LocalRepository
 import com.example.impactlogger.repository.SensorData
+import com.example.impactlogger.repository.SensorRecord
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -19,6 +25,8 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 class MonitorViewModel(app: Application) : AndroidViewModel(app) {
@@ -26,14 +34,25 @@ class MonitorViewModel(app: Application) : AndroidViewModel(app) {
     private val sensorReader = SensorReader(app)
     private val network = NetworkChecker(app)
     private val repository = CloudRepository()
+    private val localRepository = LocalRepository(app)
     private val actuator = SmartActuator(app)
     private val decisionEngine = DecisionEngine()
+
+    private val classifier: ActivityClassifier? = try {
+        ActivityClassifier(app)
+    } catch (e: Exception) {
+        Log.e(AI_TAG, "Не вдалося завантажити модель: ${e.message}")
+        null
+    }
+    private val window = CircularBuffer(ActivityClassifier.WINDOW_SIZE)
+    private var aiPeak = 1f
 
     private val _state = MutableStateFlow(
         MonitorState(
             isSensorAvailable = sensorReader.isAvailable,
             hasFlash = actuator.hasFlash,
-            hasVibrator = actuator.hasVibrator
+            hasVibrator = actuator.hasVibrator,
+            isAiAvailable = classifier != null
         )
     )
     val state: StateFlow<MonitorState> = _state.asStateFlow()
@@ -44,6 +63,8 @@ class MonitorViewModel(app: Application) : AndroidViewModel(app) {
     private var sensorJob: Job? = null
     private var syncJob: Job? = null
     private var controlJob: Job? = null
+    private var recordJob: Job? = null
+    private var aiJob: Job? = null
     private var lastImpactTime = 0L
     private var lastAutoRelay = false
 
@@ -86,6 +107,24 @@ class MonitorViewModel(app: Application) : AndroidViewModel(app) {
                 delay(CONTROL_POLL_MS)
             }
         }
+        recordJob = viewModelScope.launch {
+            while (isActive) {
+                delay(_state.value.recordIntervalMs)
+                val s = _state.value
+                saveRecord(s.gForce, s.tiltDeg, false)
+            }
+        }
+        aiJob = viewModelScope.launch {
+            var step = 0
+            while (isActive) {
+                delay(AI_SAMPLE_MS)
+                window.add(takeAiSample())
+                step++
+                if (window.isFull() && step % AI_STEP == 0) {
+                    runClassification()
+                }
+            }
+        }
     }
 
     private fun stopSensor() {
@@ -95,6 +134,10 @@ class MonitorViewModel(app: Application) : AndroidViewModel(app) {
         syncJob = null
         controlJob?.cancel()
         controlJob = null
+        recordJob?.cancel()
+        recordJob = null
+        aiJob?.cancel()
+        aiJob = null
         _state.update { it.copy(isRunning = false) }
     }
 
@@ -103,6 +146,8 @@ class MonitorViewModel(app: Application) : AndroidViewModel(app) {
         val threshold = _state.value.thresholdG
         val tilt = decisionEngine.tiltAngle(x, y, z)
         val decision = decisionEngine.decide(g, tilt, threshold)
+
+        if (abs(g - 1f) > abs(aiPeak - 1f)) aiPeak = g
 
         val level = when {
             decision.triggerAlarm -> ImpactLevel.Impact
@@ -131,12 +176,68 @@ class MonitorViewModel(app: Application) : AndroidViewModel(app) {
         if (isNewImpact) {
             repository.add(makeData("impact", g, x, y, z))
             activateAlarm(g, "удар")
+            viewModelScope.launch { saveRecord(g, tilt, true) }
         }
 
         if (decision.relayOn != lastAutoRelay) {
             lastAutoRelay = decision.relayOn
             setRelay(decision.relayOn, "нахил %.0f°".format(tilt))
         }
+    }
+
+    private fun takeAiSample(): Float {
+        val value = aiPeak
+        aiPeak = _state.value.gForce
+        return value
+    }
+
+    private suspend fun runClassification() {
+        val model = classifier ?: return
+        val input = window.toArray()
+        val prediction = withContext(Dispatchers.Default) {
+            model.classify(input)
+        }
+        val peak = input.maxBy { abs(it - 1f) }
+        onPrediction(prediction, peak)
+    }
+
+    private fun onPrediction(p: Prediction, peak: Float) {
+        val previous = _state.value.aiLabel
+        _state.update {
+            it.copy(
+                aiLabel = p.label,
+                aiConfidence = p.confidence,
+                aiProbabilities = p.probabilities.toList(),
+                aiInferenceUs = p.inferenceUs,
+                recordIntervalMs = if (p.label == ActivityClassifier.LABEL_MOTION) RECORD_FAST_MS else RECORD_INTERVAL_MS
+            )
+        }
+
+        if (p.label != previous) {
+            Log.d(
+                AI_TAG,
+                "Стан: ${p.label} (%.0f%%), ймовірності = ${p.probabilities.joinToString { "%.2f".format(it) }}, inference = ${p.inferenceUs} мкс"
+                    .format(p.confidence * 100)
+            )
+        }
+
+        if (p.label == ActivityClassifier.LABEL_IMPACT && previous != ActivityClassifier.LABEL_IMPACT &&
+            !_state.value.alarmActive
+        ) {
+            activateAlarm(peak, "AI")
+            viewModelScope.launch { saveRecord(peak, _state.value.tiltDeg, true) }
+        }
+    }
+
+    private suspend fun saveRecord(g: Float, tilt: Float, action: Boolean) {
+        localRepository.save(
+            SensorRecord(
+                timestamp = System.currentTimeMillis(),
+                sensorValue = g,
+                tiltDeg = tilt,
+                actionTriggered = action
+            )
+        )
     }
 
     private fun activateAlarm(g: Float, reason: String) {
@@ -216,6 +317,7 @@ class MonitorViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         actuator.toggleFlashlight(false)
+        classifier?.close()
         super.onCleared()
     }
 
@@ -224,6 +326,11 @@ class MonitorViewModel(app: Application) : AndroidViewModel(app) {
         const val MAX_LOG_SIZE = 20
         const val SYNC_INTERVAL_MS = 5000L
         const val CONTROL_POLL_MS = 1500L
+        const val RECORD_INTERVAL_MS = 500L
+        const val RECORD_FAST_MS = 200L
+        const val AI_SAMPLE_MS = 50L
+        const val AI_STEP = 10
+        const val AI_TAG = "AI"
         const val DEVICE_ID = "impact-logger-01"
     }
 }

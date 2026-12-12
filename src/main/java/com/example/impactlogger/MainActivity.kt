@@ -19,6 +19,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import com.example.impactlogger.analytics.AnalyticsScreen
+import com.example.impactlogger.analytics.AnalyticsViewModel
 import com.example.impactlogger.device.DeviceScreen
 import com.example.impactlogger.device.DeviceViewModel
 import com.example.impactlogger.monitor.ControlScreen
@@ -31,6 +33,7 @@ class MainActivity : ComponentActivity() {
 
     private val monitorVm: MonitorViewModel by viewModels()
     private val deviceVm: DeviceViewModel by viewModels()
+    private val analyticsVm: AnalyticsViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -38,7 +41,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             ImpactLoggerTheme {
                 var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-                val titles = listOf("Монітор", "Пристрій", "Керування")
+                val titles = listOf("Монітор", "Пристрій", "Керування", "Аналітика")
 
                 Scaffold(
                     topBar = {
@@ -50,7 +53,7 @@ class MainActivity : ComponentActivity() {
                                 Tab(
                                     selected = selectedTab == index,
                                     onClick = { selectedTab = index },
-                                    text = { Text(title) }
+                                    text = { Text(title, maxLines = 1) }
                                 )
                             }
                         }
@@ -65,7 +68,8 @@ class MainActivity : ComponentActivity() {
                         when (selectedTab) {
                             0 -> MonitorScreen(monitorVm)
                             1 -> DeviceScreen(deviceVm)
-                            2 -> ControlScreen(monitorVm)
+                             2 -> ControlScreen(monitorVm)
+                            3 -> AnalyticsScreen(analyticsVm)
                         }
                     }
                 }
